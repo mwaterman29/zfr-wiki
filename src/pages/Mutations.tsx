@@ -88,15 +88,15 @@ export function MutationsPage() {
               <li>Adjacency is a distance test (within one plot-width on both axes) - up to 8 neighbours, corners included.</li>
               <li>Crop age is ignored; only the planted crop key is read, so bare seeds count. Rolled once, at harvest.</li>
               <li>Rolls are independent per mutation, so where you put the crops around the plot doesn't matter.</li>
-              <li>Same-slot conflict: at harvest the lower random roll wins; in the Zombie Pot the higher catalog bit wins.</li>
+              <li>Same-slot conflict: at harvest the lower random roll wins; in the Zombie Pot it's a coin flip, fixed per parent pair.</li>
               <li>Headless bodies refuse head and hair/eye entirely. Pumpking inverts it - only headless can grow one, but any zombie can wear one via the pot.</li>
-              <li>A Mutant Monolith forces every eligible roll to succeed; pre-mutated seed zombies enter with their bit already set.</li>
+              <li>A Mutant Monolith forces every eligible roll to succeed, and in fights every mutation's stat bonus is ×{mutationsFile.mutantMonolithStatMult} while one is placed. Pre-mutated seed zombies enter with their bit already set.</li>
             </ul>
           </Panel>
           <div className="space-y-2">
             <Note>
-              <strong>Bit order is catalog order.</strong> A higher-bit mutation overwrites a lower one in the same slot when combining,
-              so filling a slot early (e.g. Potato head) costs nothing later - Coffee then Garlic overwrite it cleanly.
+              <strong>A slot holds one mutation.</strong> A zombie can't grow a mutation into a slot that's already filled. In the Zombie
+              Pot, two parents with different mutations in the same slot pass on one of them at random.
             </Note>
             <div className="card p-3 text-sm">
               <div className="mb-1 font-medium">Sources</div>

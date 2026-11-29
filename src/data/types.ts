@@ -19,6 +19,8 @@ export interface Mutation {
 export interface MutationsFile {
   slots: string[];
   chancePerPlot: number;
+  /** Fight-time multiplier on every mutation's stat bonus while a Mutant Monolith is placed. */
+  mutantMonolithStatMult: number;
   list: Mutation[];
 }
 
@@ -50,6 +52,8 @@ export interface ScaledStat {
 export interface VetRow {
   rank: number;
   name: string;
+  /** Ranks above Master open for an account once it clears this Endless tier. */
+  endlessTier: number | null;
   mult: number;
   str: number;
   con: number;
@@ -88,6 +92,9 @@ export interface Zombie {
   mutationMask: number;
   rewardOnly: boolean;
   marketHidden: boolean;
+  /** Boost key of the quest ticket that lists this zombie in the Market. */
+  ticket: string | null;
+  noInstaGrow: boolean;
   specialSprite: string | null;
   portrait: string;
   dps: number;
@@ -105,7 +112,7 @@ export interface Zombie {
   hasOwnLadder: boolean;
   /** The raid this zombie drops from. `elite` = paid by an elite (Brain Ticket) fight
    *  in place of that raid's ordinary prize. */
-  dropRaid: { raidId: number; name: string; elite: boolean } | null;
+  dropRaid: { raidId: number; name: string; elite: boolean; share: number } | null;
 }
 
 export interface Ability {
@@ -192,6 +199,9 @@ export interface Quest {
   rewardItem: string | null;
   rewardItemKey: string | null;
   rewardBrains: number | null;
+  rewardItems: { name: string; icon: string | null; boostKey: string | null }[];
+  /** What completing it opens, as the game words it. */
+  rewardUnlock: string | null;
   tutorialQuest: boolean;
   epicEvent: boolean;
   seasonal: boolean;
@@ -281,6 +291,30 @@ export interface RaidEvDice {
   rareExpectedWinsNormal: number | null;
   rareExpectedWinsElite: number | null;
 }
+/** A rare prize, and every zombie a hit on it can hand over (the prize itself first). */
+export interface RarePrize {
+  key: string;
+  name: string;
+  options: { key: string; name: string; share: number }[];
+}
+export interface RaidHour {
+  night: number;
+  elite: boolean;
+  label: string;
+  /** The difficulty step the fight is scaled at: the hour, or two further on a ticket run. */
+  stage: number;
+  hpMult: number;
+  damageMult: number;
+  timeLimitMs: number;
+  goldShare: number;
+  winGold: number;
+  bonusGoldDrop: boolean;
+  brainChance: number;
+  /** Chance of the ordinary prize (or its alternate). */
+  rareChance: number;
+  /** Ticket hours only: chance of the promoted prize, rolled first. */
+  promotedChance: number | null;
+}
 export interface Raid {
   id: number;
   name: string;
@@ -293,10 +327,38 @@ export interface Raid {
   timeLimitMs: number;
   /** Dual invasions: what each of the ten rungs adds. */
   tierLadder: string[] | null;
-  statue: { stoneKey: string; goldenKey: string; stoneWins: number; goldenWins: number; stoneRate: number; goldenRate: number } | null;
+  /** Story invasions carve on a win count; an event invasion (Halloween) on the first win
+   *  of an hour instead. Either way the statue then rolls at its rate on later wins. */
+  statue: {
+    stoneKey: string;
+    goldenKey: string;
+    stoneWins: number | null;
+    goldenWins: number | null;
+    stoneHour: number | null;
+    goldenHour: number | null;
+    stoneRate: number;
+    goldenRate: number;
+  } | null;
+  /** Halloween's hour chain, ordinary hours then Brain Ticket hours. Null elsewhere. */
+  hours: RaidHour[] | null;
+  hourRules: {
+    maxHour: number;
+    eliteOffset: number;
+    continueWindowMs: number;
+    doOrDieMs: number;
+    /** Enemy attack-speed and per-blow damage multipliers in the overtime. */
+    doOrDieHaste: number;
+    doOrDieDamage: number;
+    rewardScale: number;
+    slam: { windupMs: number; mult: number };
+  } | null;
   recommendedLevel: number;
   eliteRecommendedLevel: number;
+  /** First-clear XP. */
   xp: number;
+  /** XP every later win pays (elite: a Brain Ticket win). */
+  repeatXp: number;
+  eliteRepeatXp: number;
   goldReward: number;
   bonusGold: number;
   winGoldFull: number;
@@ -314,10 +376,10 @@ export interface Raid {
   statProfile: { hp: number; bossHp: number; damage: number } | null;
   stages: RaidStage[];
   /** The prize an ordinary win rolls for. */
-  rare: { key: string; name: string } | null;
+  rare: RarePrize | null;
   /** The promoted prize an elite (Brain Ticket) fight pays instead, when this raid has
    *  one. Null means an elite fight pays the same zombie as an ordinary win. */
-  rareElite: { key: string; name: string } | null;
+  rareElite: RarePrize | null;
   ev: {
     byDice: RaidEvDice[];
     maxUsefulDice: number;
@@ -379,7 +441,19 @@ export interface EpicBoss {
 }
 
 export interface UpgradesFile {
-  mapSize: { name: string; size: number; level: number; gold: number; brains: number; info: string; icon: string | null }[];
+  mapSize: {
+    name: string;
+    size: number;
+    level: number;
+    gold: number;
+    brains: number;
+    info: string;
+    icon: string | null;
+    /** Needs this Endless tier cleared on the account. */
+    endlessTier: number | null;
+    /** Needs this quest completed. */
+    quest: { id: string; title: string } | null;
+  }[];
   climate: { name: string; level: number; gold: number; terrain: string; icon: string | null }[];
 }
 
@@ -435,6 +509,8 @@ export interface CombatFile {
   levelScaleStartLevel: number;
   levelScaleEndLevel: number;
   vetRanks: string[];
+  maxVetRank: number;
+  legendEndlessTier: number;
   vetThresholds: number[];
   vetStatStep: number;
   alienLaserDamage: number;
@@ -493,7 +569,7 @@ export interface PvpFile {
   tiers: PvpTier[];
   /** One job per zombie class, front to back. */
   roles: { role: string; group: string | null; stationX: number | null }[];
-  passiveAbilities: { key: string; label: string }[];
+  tappedAbilities: { key: string; label: string }[];
 }
 
 export interface LifeForceLevel {

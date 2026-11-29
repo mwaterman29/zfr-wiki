@@ -41,6 +41,7 @@ import {
   VET_RANKS,
   VET_THRESHOLDS,
   VET_STAT_STEP,
+  MAX_VET_RANK,
   veterancyMultiplier,
   STATS,
 } from "../../game/src/zombie/traits";
@@ -52,6 +53,7 @@ import {
   COMBINE_SILVER_BY_GROUP,
   COMBINE_BLUE_BY_GROUP,
   COMBINE_RED_BY_GROUP,
+  isCombineSpecialKey,
 } from "../../game/src/zombie/combineSpecies";
 import { POT_DURATION_MS, MONOLITH_MULT } from "../../game/src/zombie/ZombiePot";
 import {
@@ -97,13 +99,39 @@ import { isPracticeRaid, effectiveUnlockLevel } from "../../game/src/raid/practi
 import { fightTimeLimitMs, TIER_LADDER } from "../../game/src/raid/dualInvasion";
 import {
   bossStatueFor,
+  eventStatueFor,
   BOSS_STATUES,
+  EVENT_BOSS_STATUES,
+  EVENT_STATUE_HOURS,
   EPIC_BOSS_STATUES,
   BOSS_STATUE_WINS,
   GOLDEN_STATUE_WINS,
   BOSS_STATUE_RATE,
   GOLDEN_STATUE_RATE,
 } from "../../game/src/raid/bossStatues";
+import {
+  hasNights,
+  invasionRewardScale,
+  nightStage,
+  nightHpMult,
+  nightDamageMult,
+  nightTimeLimitMs,
+  nightGoldShare,
+  nightZombieLuck,
+  nightBrainLuck,
+  nightLabel,
+  doOrDieMs,
+  MAX_NIGHT,
+  ELITE_NIGHT_OFFSET,
+  NIGHT_CONTINUE_WINDOW_MS,
+} from "../../game/src/raid/halloweenNights";
+import { COUNT_SLAM_WINDUP_MS, COUNT_SLAM_MULT } from "../../game/src/raid/countSlam";
+import { repeatInvasionXp } from "../../game/src/raid/repeatXp";
+import { DO_OR_DIE_HASTE, DO_OR_DIE_DAMAGE } from "../../game/src/raid/BattleSim";
+import { extractEndless } from "./endless";
+import { ENDLESS_PERK_TIER } from "../../game/src/raid/endlessPerks";
+import { endlessMilestoneRewards } from "../../game/src/raid/endlessLoot";
+import { ENDLESS_NIGHTMARE_LIVE } from "../../game/src/raid/endless";
 import { ELITE_BRAIN_LUCK, eliteProfile } from "../../game/src/raid/eliteInvasion";
 import { awardedSellValue } from "../../game/src/awardSellValue";
 import { ACTIVE_THEMES, decorAvailable, themeLabel, EVERGREEN } from "../../game/src/decorThemes";
@@ -137,7 +165,6 @@ import {
   PVP_ROLE_BY_GROUP,
   PVP_DEFENSE_ROLES,
   PVP_STATION_BY_ROLE,
-  PVP_DEFENSE_PASSIVE_ABILITIES,
 } from "../../game/src/raid/pvp";
 import { FREE_DAILY_GIFTS, GIFT_GOLD_COST, GIFT_XP_REWARD, MAX_FRIENDS } from "../../game/src/net/protocol";
 // The gift reward roll is server-owned (the client never learns the contents until
@@ -156,7 +183,7 @@ const ASSETS = join(GAME, "public/assets");
 const OUT = join(ROOT, "src/data/generated");
 const ASSET_OUT = join(ROOT, "public/game-assets/all");
 
-const PLOW_COST = 10; // src/JobSystem.ts:28 (module-private const)
+const PLOW_COST = 10; // src/JobSystem.ts PLOW_COST (module-private const)
 // src/zombie/ZombieField.ts, module-private FERTILIZE_BY_TIER. Per-combat-tier chance that a
 // DEPLOYED Garden zombie fertilizes a freshly planted veggie crop. Tier 3 and 4 share
 // a rate; non-Garden groups never roll at all.
@@ -166,6 +193,14 @@ const FERTILIZE_BY_TIER: Record<number, number> = (() => {
   const m = src.match(/const FERTILIZE_BY_TIER[^=]*=\s*\{([^}]*)\}/);
   if (!m) throw new Error("FERTILIZE_BY_TIER not found in src/zombie/ZombieField.ts");
   return Object.fromEntries([...m[1].matchAll(/(\d+)\s*:\s*([\d.]+)/g)].map(([, t, c]) => [Number(t), Number(c)]));
+})();
+// A placed Mutant Monolith multiplies every mutation's stat bonus in a fight. The factor is a
+// literal at the call site (src/raid/RaidManager.ts), so read it from there.
+const MUTANT_MONOLITH_MUTATION_MULT: number = (() => {
+  const src = readFileSync(join(GAME, "src/raid/RaidManager.ts"), "utf8");
+  const m = src.match(/hasMutantMonolith\(\)\s*\?\s*([\d.]+)\s*:\s*1/);
+  if (!m) throw new Error("Mutant Monolith mutation multiplier not found in src/raid/RaidManager.ts");
+  return Number(m[1]);
 })();
 const MAX_INBOX = 200; // server/src/index.ts, module-private MAX_INBOX
 
@@ -270,6 +305,7 @@ const mutations = MUTATION_LIST.map((m: any) => {
 });
 writeJson("mutations", {
   slots: SLOTS,
+  mutantMonolithStatMult: MUTANT_MONOLITH_MUTATION_MULT,
   chancePerPlot: cropMutationChance(0),
   list: mutations,
 });
@@ -340,18 +376,52 @@ const HEADLESS = "Headless";
 // ordinary win's zombie and the promoted one an elite (Brain Ticket) fight pays in
 // its place, so a promoted prize is credited to its raid rather than looking like a
 // market buy. `elite` says which fight pays it.
-const zombieDropRaid: Record<string, { raidId: number; name: string; elite: boolean }> = {};
+// A prize can carry ALTERNATES the same hit may hand over instead (Halloween's JackoZombie or
+// Zcarecrow, the Boss Zombie or one of its three colours), picked by weight
+// (zombieDrops.pickRaidZombie). `share` is each option's slice of a hit.
+function prizeOptions(drop: any): { key: string; name: string; share: number }[] {
+  const options = [{ key: drop.key, name: drop.name, weight: drop.weight }, ...(drop.alternates ?? [])];
+  const weights = options.map((o: any) => Math.max(0, o.weight ?? 1));
+  const total = weights.reduce((a: number, b: number) => a + b, 0) || 1;
+  return options.map((o: any, i: number) => ({ key: o.key, name: o.name, share: round(weights[i] / total, 4) }));
+}
+const zombieDropRaid: Record<string, { raidId: number; name: string; elite: boolean; share: number }> = {};
 const raidNameById: Record<number, string> = Object.fromEntries(
   raidsRaw.map((r: any) => [Number(r.id), String(r.name)])
 );
-for (const src of RAID_ZOMBIE_SOURCES) {
-  // `name` is the RAID's name: the calculator prints it as "drop from the <name> raid".
-  zombieDropRaid[src.drop.key] = {
-    raidId: src.raidId,
-    name: raidNameById[src.raidId] ?? String(src.raidId),
-    elite: src.elite,
-  };
+for (const [elite, table] of [[false, RAID_ZOMBIE_DROPS], [true, RAID_ELITE_ZOMBIE_DROPS]] as const) {
+  for (const [id, drop] of Object.entries(table)) {
+    for (const opt of prizeOptions(drop)) {
+      if (zombieDropRaid[opt.key]) continue; // an ordinary-fight prize stays credited as such
+      // `name` is the RAID's name: the calculator prints it as "drop from the <name> raid".
+      zombieDropRaid[opt.key] = {
+        raidId: Number(id),
+        name: raidNameById[Number(id)] ?? String(id),
+        elite,
+        share: opt.share,
+      };
+    }
+  }
 }
+// Every prize the game lists must be credited (RAID_ZOMBIE_SOURCES is the game's own index).
+for (const src of RAID_ZOMBIE_SOURCES) {
+  if (!zombieDropRaid[src.drop.key]) throw new Error(`rare prize ${src.drop.key} not credited to a raid`);
+}
+// Endless Mode: computed once here so zombie acquisition can credit its prizes; written below.
+const endlessData = extractEndless();
+const endlessZombies = new Set<string>([
+  endlessData.zwamp.key,
+  ...endlessData.locations.flatMap((l) => l.rareZombies.map((z) => z.key)),
+  ...endlessData.tiers.flatMap((t) => t.milestones.filter((m) => m.kind === "zombie" && m.key).map((m) => m.key as string)),
+]);
+// Nightmare's milestone zombies (Medusa) can't be earned while Nightmare is held.
+const heldNightmareZombies = new Set<string>(
+  ENDLESS_NIGHTMARE_LIVE
+    ? []
+    : endlessData.tiers.flatMap((t) =>
+        endlessMilestoneRewards("nightmare", t.tier).filter((m: any) => m.kind === "zombie" && m.key).map((m: any) => m.key as string)
+      ).filter((k) => !endlessZombies.has(k))
+);
 // which zombies are epic quest rewards
 const epicRewardZombies = new Set<string>(Object.values(EPIC_QUEST_ZOMBIE_REWARDS as Record<string, string>));
 
@@ -381,11 +451,14 @@ const zombies = zombiesRaw.map((z) => {
   const isDecayer = z.str < floor.str || z.con < floor.con || z.dex < floor.dex;
 
   // veterancy 0..5
+  // Ranks above MAX_VET_RANK (Legend) open per account by clearing Endless tiers
+  // (endlessPerks.ts), so price every rank at the full ceiling rather than a signed-out one.
   const vet = VET_THRESHOLDS.map((survivals: number, rank: number) => {
-    const mult = veterancyMultiplier(survivals);
+    const mult = veterancyMultiplier(survivals, VET_RANKS.length - 1);
     return {
       rank,
       name: VET_RANKS[rank],
+      endlessTier: rank > MAX_VET_RANK ? ENDLESS_PERK_TIER.veterancy : null,
       mult: round(mult, 4),
       str: round(z.str * mult, 2),
       con: round(z.con * mult, 2),
@@ -400,9 +473,17 @@ const zombies = zombiesRaw.map((z) => {
   if (zombieDropRaid[z.key]) acquisition.push("raid-drop");
   if (epicRewardZombies.has(z.key)) acquisition.push("epic-reward");
   if (z.rewardOnly) acquisition.push("reward-only");
+  // Planted with a quest ticket (the Omni-Farmer's Green Flower): the Market lists it only
+  // while the player holds the ticket boost.
+  if (z.ticket) acquisition.push("ticket");
+  // A tier-5 special the Zombie Pot can roll (combineSpecies COMBINE_SPECIAL_BY_GROUP).
+  if (isCombineSpecialKey(z.key)) acquisition.push("pot");
+  if (endlessZombies.has(z.key)) acquisition.push("endless");
+  if (heldNightmareZombies.has(z.key)) acquisition.push("unavailable");
   if (!z.rewardOnly && !z.marketHidden) acquisition.push(z.brainsNeeded ? "market-brains" : "market-gold");
   if (z.category === "mutant") acquisition.push("pre-mutated");
   if (acquisition.length === 0) acquisition.push(z.brainsNeeded ? "market-brains" : "market-gold");
+  else if (acquisition.includes("unavailable")) acquisition.splice(0, acquisition.length, "unavailable");
 
   // This unit's OWN ability ladder (tiers 1..4); slot n works from Life Force level n
   // (src/lifeForce.ts abilitySlotUnlocked). Most zombies just take their group's row, but
@@ -446,6 +527,8 @@ const zombies = zombiesRaw.map((z) => {
     mutationMask: z.mutation ?? 0,
     rewardOnly: !!z.rewardOnly,
     marketHidden: !!z.marketHidden,
+    ticket: z.ticket ?? null,
+    noInstaGrow: !!z.noInstaGrow,
     specialSprite: z.specialSprite ?? null,
     portrait: portraitFile,
     dps: round(dps),
@@ -533,6 +616,10 @@ for (const [id, st] of Object.entries(BOSS_STATUES)) {
   statueSource[st.tile] = { raidId: Number(id), golden: false };
   statueSource[st.goldenTile] = { raidId: Number(id), golden: true };
 }
+for (const [id, st] of Object.entries(EVENT_BOSS_STATUES)) {
+  statueSource[st.tile] = { raidId: Number(id), golden: false };
+  statueSource[st.goldenTile] = { raidId: Number(id), golden: true };
+}
 for (const st of Object.values(EPIC_BOSS_STATUES)) {
   statueSource[st.tile] = "unobtainable";
   statueSource[st.goldenTile] = "unobtainable";
@@ -609,10 +696,21 @@ writeJson("boosts", boostsOut);
 // ===========================================================================
 function mapQuest(q: any) {
   ref(q.sprite);
-  const reqs = (q.requirements ?? []).map((r: any) => {
+  // A SWEEP quest (Omni-Farmer) lists one line per crop, but asks for `each` of every crop and
+  // `best` of one; fold those lines into the two the game shows.
+  const sweepReqs = (q.requirements ?? []).filter((r: any) => r.sweep);
+  const reqs = (q.requirements ?? []).filter((r: any) => !(q.sweep && r.sweep)).map((r: any) => {
     ref(r.sprite);
     return { text: r.text, count: r.countTotal, object: r.notificationObject || null, event: r.notificationID, sprite: r.sprite || null };
   });
+  if (q.sweep && sweepReqs.length) {
+    const sprite = sweepReqs[0].sprite || null;
+    ref(sprite);
+    reqs.unshift(
+      { text: `${q.sweep.eachText} (${sweepReqs.length} crops)`, count: q.sweep.each, object: null, event: sweepReqs[0].notificationID, sprite },
+      { text: q.sweep.bestText, count: q.sweep.best, object: null, event: sweepReqs[0].notificationID, sprite },
+    );
+  }
   return {
     id: q.id,
     title: q.title,
@@ -624,6 +722,12 @@ function mapQuest(q: any) {
     rewardItem: q.rewardItem || null,
     rewardItemKey: q.rewardItemKey || null,
     rewardBrains: q.rewardBrains ?? null,
+    rewardItems: (q.rewardItems ?? []).map((it: any) => {
+      const icon = iconBase(it.icon);
+      ref(icon);
+      return { name: it.name, icon, boostKey: boostByName[it.name]?.key ?? null };
+    }),
+    rewardUnlock: q.rewardUnlock || null,
     tutorialQuest: !!q.tutorialQuest,
     epicEvent: !!q.epicEvent,
     seasonal: !!q.seasonal,
@@ -740,7 +844,7 @@ function simRareExpectedWins(raidId: number, dice: number, luck: number, elite =
 // It must key on the NAME, not drops.json's `gold` flag: Golden Dice and Golden Egg both
 // carry `gold: true` yet are a boost and a placeable, and the game ignores the flag for
 // exactly that reason. Trusting it here paid the Valentine's Golden Dice out as 600 gold.
-function resolveLootItem(name: string, recLevel: number) {
+function resolveLootItem(name: string, recLevel: number, rewardScale = 1) {
   const boost = boostByName[name];
   const drop = drops[name]?.value ?? drops[name];
   let goldValue = 0;
@@ -750,7 +854,8 @@ function resolveLootItem(name: string, recLevel: number) {
   let placeKey: string | null = null;
   if (name === "Bonus Gold") {
     kind = "gold";
-    goldValue = Math.round(recLevel * 100); // Bonus Gold = recommendedLevel × 100
+    // Bonus Gold = recommendedLevel × 100, cut on Halloween (halloweenNights.invasionRewardScale).
+    goldValue = Math.round(recLevel * 100 * rewardScale);
   } else if (boost) {
     kind = "boost";
     if (name === "Invasion Voucher") goldValue = VOUCHER_COST; // refunds its own cost
@@ -782,10 +887,15 @@ const raids = raidsRaw.map((r) => {
   ref(r.bossPortrait);
   ref(r.enemyIcon);
   const recLevel = r.recommendedLevel;
+  // Halloween pays a quarter less gold, XP, Bonus Gold and brain odds than its rung
+  // (halloweenNights.HALLOWEEN_REWARD_SCALE); 1 everywhere else.
+  const rewardScale = invasionRewardScale(r.id);
+  // Every Halloween brain roll, Hour 1 included, runs through the hour's brain luck.
+  const brainLuck = hasNights(r.id) ? nightBrainLuck(1) : 1;
   // loot tiers resolved
   const lootTiers = (r.loot as string[][]).map((tier, tierIndex) => ({
     tier: tierIndex,
-    items: tier.map((n) => resolveLootItem(n, recLevel)),
+    items: tier.map((n) => resolveLootItem(n, recLevel, rewardScale)),
   }));
   const flatItems = lootTiers.flatMap((t) => t.items.map((it) => ({ ...it, tier: t.tier })));
   const hasVoucherInLoot = flatItems.some((i) => i.name === "Invasion Voucher");
@@ -886,12 +996,43 @@ const raids = raidsRaw.map((r) => {
 
   // The ordinary win's prize, and the promoted one an elite fight pays instead (null
   // when this raid pays the same zombie either way).
-  const rare = RAID_ZOMBIE_DROPS[r.id]
-    ? { key: (RAID_ZOMBIE_DROPS[r.id] as any).key, name: (RAID_ZOMBIE_DROPS[r.id] as any).name }
+  // `options` lists every zombie a hit can hand over, with its share of the hit.
+  const prizeOf = (drop: any) => (drop ? { key: drop.key, name: drop.name, options: prizeOptions(drop) } : null);
+  const rare = prizeOf(RAID_ZOMBIE_DROPS[r.id]);
+  const rareElite = prizeOf(RAID_ELITE_ZOMBIE_DROPS[r.id]);
+
+  // HALLOWEEN HOURS (halloweenNights.ts): a won fight offers the next hour, up to Hour 12.
+  // Each hour is the same fight, scaled by its STAGE (the hour, or two further on a Brain
+  // Ticket run); the drop curve and gold share read the hour itself.
+  const fightMs = fightTimeLimitMs(r.id);
+  const hours = hasNights(r.id)
+    ? ([false, true] as const).flatMap((elite) =>
+        Array.from({ length: MAX_NIGHT }, (_, i) => {
+          const night = i + 1;
+          const stage = nightStage(night, elite);
+          const luck = elite ? ELITE_BRAIN_LUCK : 1;
+          return {
+            night,
+            elite,
+            label: nightLabel(night, elite),
+            stage,
+            hpMult: round(nightHpMult(stage), 3),
+            damageMult: round(nightDamageMult(stage), 3),
+            timeLimitMs: nightTimeLimitMs(r.id, stage, fightMs),
+            goldShare: round(nightGoldShare(night), 4),
+            winGold: Math.round(winGold(r, 1) * nightGoldShare(night) * rewardScale),
+            // From Hour 2 the loot table's Bonus Gold tier pays a tier-1 drop instead
+            // (LootTable.lootTierFor).
+            bonusGoldDrop: night === 1,
+            brainChance: round(brainDropChance(recLevel, luck * nightBrainLuck(night)), 5),
+            rareChance: round(raidZombieDropRate(r.id, 0, luck, false, nightZombieLuck(night)), 5),
+            promotedChance: elite ? round(raidZombieDropRate(r.id, 0, luck, true, nightZombieLuck(night)), 5) : null,
+          };
+        })
+      )
     : null;
-  const rareElite = RAID_ELITE_ZOMBIE_DROPS[r.id]
-    ? { key: (RAID_ELITE_ZOMBIE_DROPS[r.id] as any).key, name: (RAID_ELITE_ZOMBIE_DROPS[r.id] as any).name }
-    : null;
+  const eventStatue = eventStatueFor(r.id);
+  const statueHours = EVENT_STATUE_HOURS[r.id] ?? null;
 
   return {
     id: r.id,
@@ -907,16 +1048,33 @@ const raids = raidsRaw.map((r) => {
     tierLadder: (TIER_LADDER as any)[r.id] ?? null,
     statue: (() => {
       const st = bossStatueFor(r.id);
-      return st
-        ? { stoneKey: st.tile, goldenKey: st.goldenTile, stoneWins: BOSS_STATUE_WINS, goldenWins: GOLDEN_STATUE_WINS, stoneRate: BOSS_STATUE_RATE, goldenRate: GOLDEN_STATUE_RATE }
-        : null;
+      if (st) return { stoneKey: st.tile, goldenKey: st.goldenTile, stoneWins: BOSS_STATUE_WINS, goldenWins: GOLDEN_STATUE_WINS, stoneHour: null, goldenHour: null, stoneRate: BOSS_STATUE_RATE, goldenRate: GOLDEN_STATUE_RATE };
+      // An event invasion carves on the first win of a given hour instead (bossStatues.ts).
+      if (eventStatue && statueHours)
+        return { stoneKey: eventStatue.tile, goldenKey: eventStatue.goldenTile, stoneWins: null, goldenWins: null, stoneHour: statueHours.stone, goldenHour: statueHours.golden, stoneRate: BOSS_STATUE_RATE, goldenRate: GOLDEN_STATUE_RATE };
+      return null;
     })(),
+    hours,
+    hourRules: hours
+      ? {
+          maxHour: MAX_NIGHT,
+          eliteOffset: ELITE_NIGHT_OFFSET,
+          continueWindowMs: NIGHT_CONTINUE_WINDOW_MS,
+          doOrDieMs: doOrDieMs(r.id),
+          doOrDieHaste: DO_OR_DIE_HASTE,
+          doOrDieDamage: DO_OR_DIE_DAMAGE,
+          rewardScale,
+          slam: { windupMs: COUNT_SLAM_WINDUP_MS, mult: COUNT_SLAM_MULT },
+        }
+      : null,
     recommendedLevel: r.recommendedLevel,
     eliteRecommendedLevel: r.eliteRecommendedLevel,
-    xp: r.xp,
+    xp: Math.round(r.xp * rewardScale),
+    repeatXp: Math.round(repeatInvasionXp(r.id) * rewardScale),
+    eliteRepeatXp: Math.round(repeatInvasionXp(r.id, true) * rewardScale),
     goldReward: r.goldReward,
     bonusGold: r.bonusGold,
-    winGoldFull: winGold(r, 1),
+    winGoldFull: Math.round(winGold(r, 1) * rewardScale),
     seasonal: !!r.seasonal,
     playable: !!r.playable,
     stageCount: (r.stages ?? []).length,
@@ -935,9 +1093,9 @@ const raids = raidsRaw.map((r) => {
     ev: {
       byDice,
       maxUsefulDice: maxDice,
-      brainsNormal: round(simExpectedBrains(recLevel, 1), 4),
-      brainsElite: round(simExpectedBrains(recLevel, ELITE_BRAIN_LUCK), 4),
-      brainDropChanceNormal: round(brainDropChance(recLevel, 1), 4),
+      brainsNormal: round(simExpectedBrains(recLevel, brainLuck), 4),
+      brainsElite: round(simExpectedBrains(recLevel, ELITE_BRAIN_LUCK * brainLuck), 4),
+      brainDropChanceNormal: round(brainDropChance(recLevel, brainLuck), 4),
     },
   };
 });
@@ -1076,7 +1234,13 @@ writeJson("epic-bosses", {
 writeJson("upgrades", {
   mapSize: (upgrades.mapSize ?? []).map((u: any) => {
     ref(u.icon);
-    return { name: u.name, size: u.size, level: u.level, gold: u.gold, brains: u.brains, info: u.info, icon: iconBase(u.icon) };
+    // Some sizes also need an Endless tier cleared, or a quest done (src/main.ts canBuyUpgrade).
+    const quest = u.quest ? (questsReforged[u.quest]?.value ?? questsReforged[u.quest] ?? questsCore[u.quest]?.value ?? questsCore[u.quest]) : null;
+    return {
+      name: u.name, size: u.size, level: u.level, gold: u.gold, brains: u.brains, info: u.info, icon: iconBase(u.icon),
+      endlessTier: u.endlessTier ?? null,
+      quest: quest ? { id: String(u.quest), title: quest.title } : null,
+    };
   }),
   climate: (upgrades.climate ?? []).map((u: any) => {
     ref(u.icon);
@@ -1120,6 +1284,8 @@ writeJson("combat", {
   levelScaleEndLevel: 25,
   vetRanks: VET_RANKS,
   vetThresholds: VET_THRESHOLDS,
+  maxVetRank: MAX_VET_RANK,
+  legendEndlessTier: ENDLESS_PERK_TIER.veterancy,
   vetStatStep: VET_STAT_STEP,
   alienLaserDamage: ALIEN_LASER_DAMAGE,
   stats: STATS.map((s: any) => ({ key: s.key, label: s.label, desc: s.desc })),
@@ -1135,7 +1301,7 @@ writeJson("combat", {
     specialByGroup: COMBINE_SPECIAL_BY_GROUP,
   },
   // Heal ability magnitude/cadence. Consts are module-private in BattleSim.ts.
-  heal: { powerMult: 0.5, aoeMs: 20000 }, // src/raid/BattleSim.ts:249,252
+  heal: { powerMult: 0.5, aoeMs: 20000 }, // src/raid/BattleSim.ts HEAL_POWER_MULT, HEAL_AOE_MS
   cropMutationChance: cropMutationChance(0), // value calculated by the newer game source
   maxAdjacentPlots: 8, // src/zombie/cropMutations.ts (plotsTouch)
   raid: { armyCap: ARMY_CAP, minArmy: MIN_ARMY, cooldownMs: RAID_COOLDOWN_MS, eliteBrainLuck: ELITE_BRAIN_LUCK, brainPityInvasions: BRAIN_PITY_INVASIONS, rareZombiePityWins: RAID_ZOMBIE_PITY_WINS },
@@ -1193,11 +1359,17 @@ writeJson("pvp", {
     group: Object.keys(PVP_ROLE_BY_GROUP).find((g) => (PVP_ROLE_BY_GROUP as any)[g] === role) ?? null,
     stationX: (PVP_STATION_BY_ROLE as any)[role] ?? null,
   })),
-  passiveAbilities: PVP_DEFENSE_PASSIVE_ABILITIES.map((key) => ({
-    key,
-    label: (ABILITY_POOL as any)[key]?.label ?? key,
-  })),
+  // A formation defender keeps its whole kit and every passive runs (ruleset 82); only the
+  // tapped moves never fire, since nobody is home to tap them (src/raid/pvp.ts toEnemyCopy).
+  tappedAbilities: Object.entries(ABILITY_KIND as Record<string, string>)
+    .filter(([, kind]) => kind === "activated")
+    .map(([key]) => ({ key, label: (ABILITY_POOL as any)[key]?.label ?? key })),
 });
+
+// ===========================================================================
+// ENDLESS MODE  (tools/wiki/endless.ts)
+// ===========================================================================
+writeJson("endless", endlessData);
 
 // ===========================================================================
 // SOCIAL  (friend gifting)

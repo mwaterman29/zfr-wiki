@@ -13,7 +13,24 @@ import { PageIcon } from "../components/PageIcon";
 import { useRaidSettings, computeRaidEv, type ComputedRaidEv } from "../lib/raidEv";
 import { raids, raidSlug, raidBySlug } from "../data";
 import { num, duration, pct, levelLabel } from "../lib/format";
-import type { Raid } from "../data/types";
+import type { Raid, RarePrize, RaidHour } from "../data/types";
+
+/** The prize chip, plus each alternate a hit can hand over instead, with its share. */
+function PrizeChips({ prize }: { prize: RarePrize }) {
+  if (prize.options.length <= 1) return <ZombieChip k={prize.key} />;
+  return (
+    <span className="inline-flex flex-wrap items-center gap-x-2 gap-y-1">
+      {prize.options.map((o) => (
+        <span key={o.key} className="inline-flex items-center gap-1">
+          <ZombieChip k={o.key} />
+          <span className="text-xs text-muted">{pct(o.share, 0)}</span>
+        </span>
+      ))}
+    </span>
+  );
+}
+
+const PROMOTED_COUNT = raids.filter((r) => r.rareElite).length;
 
 interface Row {
   raid: Raid;
@@ -65,7 +82,7 @@ export function RaidsIndex() {
       render: ({ raid, ev }) =>
         raid.rare ? (
           <span className="text-sm">
-            <ZombieChip k={ev.rarePrize!.key} /> <span className="text-muted">{pct(ev.rareRate, 2)} · ~{num(ev.rareExpectedWins ?? 0)} wins</span>
+            <PrizeChips prize={ev.rarePrize!} /> <span className="text-muted">{pct(ev.rareRate, 2)} · ~{num(ev.rareExpectedWins ?? 0)} wins</span>
           </span>
         ) : (
           <span className="text-muted">-</span>
@@ -77,9 +94,10 @@ export function RaidsIndex() {
     <div>
       <PageHeader title="Raids" icon={<PageIcon to="/raids" />} kicker={`${raids.length} raids`}>
         <p>
-          Raids pay gold, brains, and boosts on every win, and every one of them can also drop a rare zombie. Six pay a
-          different, promoted zombie on an elite fight in place of the ordinary one. XP only comes from your first clear
-          of each. The gold, brains, and rare-zombie figures below update as you change the toggle bar.
+          Raids pay gold, brains, and boosts on every win, and every one of them can also drop a rare zombie.{" "}
+          {PROMOTED_COUNT} pay a different, promoted zombie on an elite fight in place of the ordinary one. The first clear of
+          each pays its full XP; later wins pay a small fixed amount. The gold, brains, and rare-zombie figures below update as
+          you change the toggle bar.
         </p>
       </PageHeader>
 
@@ -168,6 +186,81 @@ function PracticeRaidDetail({ raid }: { raid: Raid }) {
   );
 }
 
+/** "win 15" for a story statue, "first Hour 6 win (Elite Hour 4)" for an event one. */
+function statueMark(raid: Raid, which: "stone" | "golden"): string {
+  const st = raid.statue!;
+  const wins = which === "stone" ? st.stoneWins : st.goldenWins;
+  if (wins != null) return `win ${wins}`;
+  const hour = (which === "stone" ? st.stoneHour : st.goldenHour) ?? 0;
+  const off = raid.hourRules?.eliteOffset ?? 0;
+  return `first Hour ${hour} win (Elite Hour ${hour - off})`;
+}
+
+function HoursSection({ raid }: { raid: Raid }) {
+  const rules = raid.hourRules!;
+  const hours = raid.hours!;
+  const promoted = raid.rareElite;
+  const table = (rows: RaidHour[], elite: boolean) => (
+    <div className="overflow-x-auto rounded-lg border border-border">
+      <table className="data-table">
+        <thead>
+          <tr>
+            <th>Hour</th>
+            <th className="text-right">Enemy HP</th>
+            <th className="text-right">Enemy damage</th>
+            <th className="text-right">Clock</th>
+            <th className="text-right">Win gold</th>
+            <th className="text-right">Brain chance</th>
+            <th className="text-right">{raid.rare?.options.map((o) => o.name).join(" / ")}</th>
+            {elite && promoted && <th className="text-right">{promoted.name}</th>}
+          </tr>
+        </thead>
+        <tbody>
+          {rows.map((h) => (
+            <tr key={h.label}>
+              <td className="font-medium">{h.label}</td>
+              <td className="text-right tabular">×{h.hpMult.toFixed(1)}</td>
+              <td className="text-right tabular">×{h.damageMult.toFixed(2)}</td>
+              <td className="text-right tabular">{duration(h.timeLimitMs)}</td>
+              <td className="text-right tabular"><Gold value={h.winGold} /></td>
+              <td className="text-right tabular">{pct(h.brainChance, 1)}</td>
+              <td className="text-right tabular">{pct(h.rareChance, 2)}</td>
+              {elite && promoted && <td className="text-right tabular">{pct(h.promotedChance ?? 0, 2)}</td>}
+            </tr>
+          ))}
+        </tbody>
+      </table>
+    </div>
+  );
+  return (
+    <Section title="Hours">
+      <p className="mb-3 max-w-3xl text-sm leading-relaxed text-text">
+        A won fight offers the next hour, up to Hour {rules.maxHour}, within {duration(rules.continueWindowMs)} of the win. Each hour
+        is the same fight against stronger enemies, fought by the survivors at full health. Every hour pays out when it is won, so
+        losing or leaving one costs only that hour. From Hour 2 a win pays a share of the win gold and the Bonus Gold pick becomes a
+        tier-1 drop. A Brain Ticket starts the chain {rules.eliteOffset} hours in: Elite Hour 1 is fought at Hour{" "}
+        {1 + rules.eliteOffset}&apos;s strength.
+      </p>
+      <p className="mb-3 max-w-3xl text-sm leading-relaxed text-text">
+        When the clock runs out the fight goes to {duration(rules.doOrDieMs)} of Do or Die: enemies attack {rules.doOrDieHaste}× as fast and
+        hit {rules.doOrDieDamage}× as hard, and the fight is lost only if that runs out too. The Count winds up a {duration(rules.slam.windupMs)} slam
+        on the front zombie for {rules.slam.mult}× his hit. Gold, XP and brain odds here are {pct(rules.rewardScale, 0)} of
+        what an invasion at this level pays.
+      </p>
+      {table(hours.filter((h) => !h.elite), false)}
+      <h3 className="mb-2 mt-4 text-sm font-semibold">Brain Ticket</h3>
+      {table(hours.filter((h) => h.elite), true)}
+      <p className="mt-2 text-xs text-muted">
+        Chances are per win with no Golden Dice, before the brain and rare-zombie pity. Multipliers are on the enemies&apos; Hour 1 stats.
+      </p>
+      <div className="mt-2 flex flex-wrap gap-3">
+        <SourceCite file="src/raid/halloweenNights.ts" label="nightProfile" />
+        <SourceCite file="src/raid/zombieDrops.ts" label="HALLOWEEN_ZOMBIE_DROP_RATE" />
+      </div>
+    </Section>
+  );
+}
+
 const KIND_LABEL: Record<string, string> = { gold: "Bonus gold", brains: "Brains", boost: "Boost", decor: "Decoration", item: "Item" };
 
 export function RaidDetail() {
@@ -209,6 +302,7 @@ export function RaidDetail() {
             <KeyRow label="Unlock level">{levelLabel(raid.unlockLevel)}</KeyRow>
             <KeyRow label="Recommended">Lv {raid.recommendedLevel}</KeyRow>
             <KeyRow label="First-clear XP"><Xp value={raid.xp} /></KeyRow>
+            <KeyRow label="Repeat XP"><Xp value={raid.repeatXp} /> <span className="text-xs text-muted">elite <Xp value={raid.eliteRepeatXp} /></span></KeyRow>
             <KeyRow label="First-clear brains"><Brains value={raid.firstClearBrains} /></KeyRow>
             <KeyRow label="Cooldown">{duration(raid.cooldownMs)}</KeyRow>
             <KeyRow label="Min army">{raid.minArmyProgression.join(" → ")}</KeyRow>
@@ -216,16 +310,16 @@ export function RaidDetail() {
             {raid.statue && (
               <>
                 <KeyRow label="Statue">
-                  <PlaceableChip k={raid.statue.stoneKey} /> <span className="text-xs text-muted">win {raid.statue.stoneWins}, then {pct(raid.statue.stoneRate, 0)}</span>
+                  <PlaceableChip k={raid.statue.stoneKey} /> <span className="text-xs text-muted">{statueMark(raid, "stone")}, then {pct(raid.statue.stoneRate, 0)}</span>
                 </KeyRow>
                 <KeyRow label="Golden statue">
-                  <PlaceableChip k={raid.statue.goldenKey} /> <span className="text-xs text-muted">win {raid.statue.goldenWins}, then {pct(raid.statue.goldenRate, 0)}</span>
+                  <PlaceableChip k={raid.statue.goldenKey} /> <span className="text-xs text-muted">{statueMark(raid, "golden")}, then {pct(raid.statue.goldenRate, 0)}</span>
                 </KeyRow>
               </>
             )}
             {raid.rare && (
               <div className="mt-2 text-right text-xs">
-                Rare drop: <ZombieChip k={ev.rarePrize!.key} />
+                Rare drop: <PrizeChips prize={ev.rarePrize!} />
               </div>
             )}
           </Panel>
@@ -285,6 +379,8 @@ export function RaidDetail() {
               </table>
             </div>
           </Section>
+
+          {raid.hours && <HoursSection raid={raid} />}
 
           <Section title="Waves">
             {raid.statProfile && (

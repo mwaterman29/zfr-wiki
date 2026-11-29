@@ -86,6 +86,7 @@ export function ProgressionPage() {
                 <th className="text-right">Level</th>
                 <th className="text-right">Gold</th>
                 <th className="text-right">Brains</th>
+                <th>Also needs</th>
               </tr>
             </thead>
             <tbody>
@@ -95,6 +96,7 @@ export function ProgressionPage() {
                 <td className="text-right tabular">-</td>
                 <td className="text-right tabular">-</td>
                 <td className="text-right tabular">-</td>
+                <td className="text-muted">-</td>
               </tr>
               {upgrades.mapSize.map((u) => (
                 <tr key={u.size}>
@@ -108,6 +110,9 @@ export function ProgressionPage() {
                   <td className="text-right tabular">Lv {u.level}</td>
                   <td className="text-right"><Gold value={u.gold} /></td>
                   <td className="text-right"><Brains value={u.brains} /></td>
+                  <td className="text-sm">
+                    {u.endlessTier ? <Link to="/endless">Endless Tier {u.endlessTier} cleared</Link> : u.quest ? <>{u.quest.title} quest</> : <span className="text-muted">-</span>}
+                  </td>
                 </tr>
               ))}
             </tbody>

@@ -5,6 +5,7 @@ import { PageHeader, Section, Note } from "../components/ui/layout";
 import { questsFile } from "../data";
 import { levelLabel } from "../lib/format";
 import { PageIcon } from "../components/PageIcon";
+import { BoostChip } from "../components/entities";
 import type { Quest } from "../data/types";
 
 function questColumns(): Column<Quest>[] {
@@ -33,6 +34,8 @@ function questColumns(): Column<Quest>[] {
           {q.rewardValue > 0 && (q.rewardType === 0 ? <Xp value={q.rewardValue} /> : <Gold value={q.rewardValue} />)}
           {q.rewardBrains ? <Brains value={q.rewardBrains} /> : null}
           {q.rewardItem && <span className="text-muted">{q.rewardItem}</span>}
+          {q.rewardItems.map((it) => (it.boostKey ? <BoostChip key={it.name} k={it.boostKey} /> : <span key={it.name} className="text-muted">{it.name}</span>))}
+          {q.rewardUnlock && <span className="text-muted">unlocks {q.rewardUnlock}</span>}
         </span>
       ),
     },
@@ -72,7 +75,7 @@ export function QuestsPage() {
           toggles={[
             { key: "reachable", label: "Reachable now", predicate: (q) => q.reachable },
             { key: "epic", label: "Epic-event", predicate: (q) => q.epicEvent },
-            { key: "reward", label: "Item/zombie reward", predicate: (q) => !!q.rewardItem },
+            { key: "reward", label: "Item/zombie reward", predicate: (q) => !!q.rewardItem || q.rewardItems.length > 0 },
           ]}
           initialSort={{ key: "level", dir: "asc" }}
         />
