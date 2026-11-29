@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState } from "react";
-import type { Raid } from "../data/types";
+import type { Raid, RarePrize } from "../data/types";
 
 export interface RaidSettings {
   dice: number; // 0..5 golden dice
@@ -53,7 +53,7 @@ export interface ComputedRaidEv {
   rareExpectedWins: number | null;
   /** The zombie this fight actually rolls for: a raid that promotes its prize pays a
    *  different one on an elite (Brain Ticket) fight, so this is not always raid.rare. */
-  rarePrize: { key: string; name: string } | null;
+  rarePrize: RarePrize | null;
   tierProbs: number[];
   tierShares: number[];
 }

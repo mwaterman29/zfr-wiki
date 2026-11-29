@@ -8,8 +8,20 @@ import { PageIcon } from "../components/PageIcon";
 import { titleCase, num } from "../lib/format";
 import { Link } from "react-router-dom";
 import type { Ability } from "../data/types";
+import { ZombieChip } from "../components/entities";
 
 const OWN_LADDER_COUNT = zombies.filter((z) => z.hasOwnLadder).length;
+
+// Named zombies whose own ladder gives them an ability their group's ladder doesn't.
+const OWN_HOLDERS: Record<string, string[]> = {};
+for (const z of zombies) {
+  if (!z.hasOwnLadder) continue;
+  for (const ab of z.abilities) {
+    if (!ab.key || !ab.available) continue;
+    const viaGroup = abilities.find((a) => a.key === ab.key)?.groups.some((g) => g.group === z.group && g.tier === ab.tier);
+    if (!viaGroup) (OWN_HOLDERS[ab.key] ||= []).push(z.key);
+  }
+}
 
 export function AbilitiesPage() {
   const columns: Column<Ability>[] = [
@@ -33,11 +45,14 @@ export function AbilitiesPage() {
       header: "Groups",
       value: (a) => a.groups.map((g) => g.group).join(","),
       render: (a) => (
-        <div className="flex flex-wrap gap-1">
+        <div className="flex flex-wrap items-center gap-1">
           {a.groups.map((g) => (
             <Badge key={g.group} title={`tier ${g.tier}`}>
               {g.group} t{g.tier}
             </Badge>
+          ))}
+          {(OWN_HOLDERS[a.key] ?? []).map((k) => (
+            <ZombieChip key={k} k={k} />
           ))}
         </div>
       ),

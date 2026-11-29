@@ -103,8 +103,8 @@ export function InvasionsPage() {
               </table>
             </div>
             <p className="mt-2 text-xs text-muted">
-              A defender cannot tap anything, so most abilities are switched off. The ones that run themselves stay on:{" "}
-              {p.passiveAbilities.map((a) => a.label).join(", ")}. The brute lobs the mini every {secs(p.throwIntervalMs)}{" "}
+              A defender keeps every ability, and the ones that run themselves work as they do in an invasion. Tapped moves
+              never fire, since nobody is there to tap them: {p.tappedAbilities.map((a) => a.label).join(", ")}. The brute lobs the mini every {secs(p.throwIntervalMs)}{" "}
               from its perch. If a defender never arranges a defense, the game picks their strongest zombies instead.
             </p>
           </Section>

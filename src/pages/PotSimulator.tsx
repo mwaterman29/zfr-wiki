@@ -9,6 +9,7 @@ import { SourceCite } from "../components/ui/SourceCite";
 import { zombies, zombieByKey, mutations, mutationsFile, zombieSlug } from "../data";
 import { num } from "../lib/format";
 import { scaledStats, hpOf, dpsOf, healPerSec } from "../lib/zombieCalc";
+import { mutationBonus } from "../../game/src/zombie/mutations";
 import { simulateCombine, mutationsInMask, COMBINE_SPECIAL_LEVEL, type SimParent, type SimGraves, type SimOutcome } from "../lib/potSim";
 import type { Zombie, Mutation } from "../data/types";
 
@@ -123,7 +124,8 @@ export function PotSimulatorPage() {
       <Section title="How the pot works">
         <ul className="prose-tight list-disc space-y-1 pl-5 text-sm text-muted">
           <li><span className="text-text">Species</span> comes from slot 1 - the child is a fresh zombie of that species, so base stats do not carry over from stronger parents.</li>
-          <li><span className="text-text">Mutations</span> merge per slot (one of each of the 5 slots); a same-slot clash keeps the higher-tier mutation. A headless child sheds head and hair/eye mutations, except an inherited Pumpking.</li>
+          <li><span className="text-text">Slot 2</span> takes any zombie, a Special included. It passes on its mutations and is used up.</li>
+          <li><span className="text-text">Mutations</span> merge per slot (one of each of the 5 slots). When both parents carry a different mutation in the same slot, the child gets one of them at random. The pick is fixed per parent pair, so the same two zombies always give the same child. A headless child sheds head and hair/eye mutations, except an inherited Pumpking.</li>
           <li><span className="text-text">Colour ladder (guaranteed)</span>: combining two <em>identical</em> zombies breeds them up one colour - two Greens to Blue (needs the Blue Grave), two Blues to Red (Red Grave), two Reds to Silver at level {COMBINE_SPECIAL_LEVEL}+. It always works.</li>
           <li><span className="text-text">Obsidian</span> zombies can't be bred; they're bought with the Obsidian Grave placed. In slot 1 an Obsidian always comes back as itself, with no special roll; in slot 2 it only passes on its mutations.</li>
           <li><span className="text-text">Tier-5 special ({Math.round(result.chance * 100)}% roll)</span>: at level {COMBINE_SPECIAL_LEVEL}+, <em>any</em> two zombies - any tier, even two basic greens, and they need not match or even share a group - have a {Math.round(result.chance * 100)}% chance to become slot 1's group special (Zombutterfly for a Garden slot 1, Skull Head for Headless, and so on). You do <strong>not</strong> need silver or matched parents. One catch: a matched pair that owns its next grave climbs the ladder instead, so to fish the roll with cheap zombies, use two different ones. An Obsidian in slot 1 never rolls. The roll is fixed per pair but revealed only after the combine finishes.</li>
@@ -244,7 +246,7 @@ function ResultView({ s, result }: { s: SimState; result: ReturnType<typeof simu
 
       <Panel>
         <div className="mb-2 text-xs font-semibold uppercase tracking-wide text-muted">Merged mutations</div>
-        <MutationList mask={result.base.childMask} childKey={result.base.key} parentMask={s.a.mask | s.b.mask} />
+        <MutationList outcome={result.base} parentMask={s.a.mask | s.b.mask} />
       </Panel>
     </div>
   );
@@ -254,8 +256,18 @@ function OutcomeRow({ tag, outcome, promotion, level, highlight, sole }: { tag: 
   const z = outcome.zombie;
   if (!z) return null;
   const base = scaledStats(z, level);
-  const f = { str: base.str + outcome.bonus.str, con: base.con + outcome.bonus.con, dex: base.dex + outcome.bonus.dex };
-  const heal = z.abilities.some((a) => a.key === "heal" && a.available) ? healPerSec(f.str, f.dex) : null;
+  // One stat line per child the mutation coin flips can produce; shown as a range.
+  const lines = outcome.variants.map((mask) => {
+    const b = mutationBonus(mask, z.key);
+    const f = { str: base.str + b.str, con: base.con + b.con, dex: base.dex + b.dex };
+    return { hp: hpOf(f.con), dps: dpsOf(f.str, f.dex), heal: healPerSec(f.str, f.dex) };
+  });
+  const span = (vals: number[]) => {
+    const lo = Math.min(...vals);
+    const hi = Math.max(...vals);
+    return Math.round(lo) === Math.round(hi) ? num(lo) : `${num(lo)}-${num(hi)}`;
+  };
+  const healer = z.abilities.some((a) => a.key === "heal" && a.available);
   return (
     <div className={`flex items-center gap-3 rounded-md border p-2 ${highlight ? "border-primary/40 bg-primary/5" : "border-border bg-surface"}`}>
       <Badge className={sole ? "hidden" : ""} color={highlight ? "rgb(var(--class-special))" : "rgb(var(--text-muted))"}>{tag}</Badge>
@@ -266,18 +278,21 @@ function OutcomeRow({ tag, outcome, promotion, level, highlight, sole }: { tag: 
         <div className="text-xs text-muted">{z.group} · {z.className}</div>
       </div>
       <div className="shrink-0 text-right text-xs tabular text-muted">
-        <div><span className="text-text">{num(hpOf(f.con))}</span> HP</div>
-        <div><span className="text-text">{num(dpsOf(f.str, f.dex))}</span> DPS{heal != null && <> · <span className="text-text">{num(heal)}</span> heal/s</>}</div>
+        <div><span className="text-text">{span(lines.map((l) => l.hp))}</span> HP</div>
+        <div><span className="text-text">{span(lines.map((l) => l.dps))}</span> DPS{healer && <> · <span className="text-text">{span(lines.map((l) => l.heal))}</span> heal/s</>}</div>
       </div>
     </div>
   );
 }
 
-function MutationList({ mask, childKey, parentMask }: { mask: number; childKey: string; parentMask: number }) {
+function MutationList({ outcome, parentMask }: { outcome: SimOutcome; parentMask: number }) {
+  const mask = outcome.childMask;
   const kept = mutationsInMask(mask);
-  const lost = mutationsInMask(parentMask).filter((m) => (mask & m.bit) !== m.bit);
-  const headless = zombieByKey[childKey]?.group === "Headless";
-  if (kept.length === 0 && lost.length === 0) return <p className="text-sm text-muted">Neither parent carries a mutation.</p>;
+  const contested = outcome.clashes.reduce((acc, c) => acc | c.a | c.b, 0);
+  const lost = mutationsInMask(parentMask).filter((m) => (mask & m.bit) !== m.bit && (contested & m.bit) !== m.bit);
+  const headless = zombieByKey[outcome.key]?.group === "Headless";
+  const byBit = (bit: number) => mutationsInMask(bit)[0];
+  if (kept.length === 0 && lost.length === 0 && outcome.clashes.length === 0) return <p className="text-sm text-muted">Neither parent carries a mutation.</p>;
   return (
     <div>
       <div className="flex flex-wrap gap-1.5">
@@ -288,12 +303,22 @@ function MutationList({ mask, childKey, parentMask }: { mask: number; childKey: 
             <span className="text-muted">{statText(m)}</span>
           </span>
         ))}
-        {kept.length === 0 && <span className="text-sm text-muted">No mutations on the child.</span>}
+        {kept.length === 0 && outcome.clashes.length === 0 && <span className="text-sm text-muted">No mutations on the child.</span>}
       </div>
+      {outcome.clashes.map((c) => {
+        const [ma, mb] = [byBit(c.a), byBit(c.b)];
+        if (!ma || !mb) return null;
+        return (
+          <p key={`${c.a}-${c.b}`} className="mt-2 text-xs text-muted">
+            <span className="capitalize">{ma.slot.replace("_", "/")}</span>: <span className="text-text">{ma.name}</span> or{" "}
+            <span className="text-text">{mb.name}</span>, 50/50
+          </p>
+        );
+      })}
       {lost.length > 0 && (
         <p className="mt-2 text-xs text-muted">
           Dropped: {lost.map((m) => m.name).join(", ")}
-          {headless ? " - a headless child sheds head and hair/eye mutations." : " - lost a same-slot clash to a higher-tier mutation."}
+          {headless ? " - a headless child sheds head and hair/eye mutations." : ""}
         </p>
       )}
     </div>

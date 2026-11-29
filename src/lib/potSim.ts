@@ -29,8 +29,13 @@ export interface SimGraves {
 export interface SimOutcome {
   key: string; // result species key
   zombie: Zombie | undefined;
-  childMask: number; // merged mutation mask on the child
-  bonus: { str: number; con: number; dex: number }; // flat mutation add
+  /** Mutations the child is certain to carry (every slot without a clash). */
+  childMask: number;
+  /** Same-slot clashes: each is a coin flip between the two parents' mutations. */
+  clashes: { a: number; b: number }[];
+  /** Every child the coin flips can produce, as mutation masks (1 when nothing clashes). */
+  variants: number[];
+  bonus: { str: number; con: number; dex: number }; // flat mutation add, certain part only
 }
 export interface SimResult {
   valid: boolean;
@@ -50,9 +55,37 @@ function parentTraits(p: SimParent): CombineSpeciesParent {
   return { key: z.key, group: z.group, className: z.className, isSpecial: z.category === "special" };
 }
 
+// A same-slot clash is a coin flip, seeded by the two parents' ids (combineSpecies
+// createMutationRandom), so one pair always gives the same child but the sim, which has no
+// ids, can't tell which. combineMasks draws once per clashing slot, in slot order: feeding it
+// fixed draws enumerates every child the pair can produce.
 function outcomeFor(key: string, maskA: number, maskB: number): SimOutcome {
-  const childMask = combineMasks(maskA, maskB, isHeadless(key));
-  return { key, zombie: zombieByKey[key], childMask, bonus: mutationBonus(childMask) };
+  const headless = isHeadless(key);
+  const low = combineMasks(maskA, maskB, headless, () => 0);
+  const high = combineMasks(maskA, maskB, headless);
+  const contested = low ^ high;
+  const certain = low & high;
+  const clashCount = (() => {
+    let n = 0;
+    const probe = () => (n++, 1);
+    combineMasks(maskA, maskB, headless, probe);
+    return n;
+  })();
+  const variants: number[] = [];
+  for (let combo = 0; combo < 1 << clashCount; combo++) {
+    let i = 0;
+    variants.push(combineMasks(maskA, maskB, headless, () => ((combo >> i++) & 1 ? 0 : 1)));
+  }
+  const clashes: { a: number; b: number }[] = [];
+  const lowOnly = low & contested;
+  const highOnly = high & contested;
+  for (const m of MUTATIONS) {
+    if (m.bit && (lowOnly & m.bit) === m.bit) {
+      const rival = MUTATIONS.find((o) => o.slot === m.slot && o.bit && (highOnly & o.bit) === o.bit);
+      if (rival) clashes.push({ a: m.bit, b: rival.bit });
+    }
+  }
+  return { key, zombie: zombieByKey[key], childMask: certain, clashes, variants: [...new Set(variants)], bonus: mutationBonus(certain, key) };
 }
 
 function promotionLabel(resultKey: string, slot1Key: string): string | undefined {
@@ -79,10 +112,8 @@ export function simulateCombine(pa: SimParent, pb: SimParent, level: number, gra
 
   const a = parentTraits(pa);
   const b = parentTraits(pb);
-  // The pot refuses a Special in slot 2 outright (ZombiePot.start), and two
-  // Specials can't combine at all (selectCombineSpecies -> null).
-  if (b.isSpecial) return { ...blank, error: "A Special zombie can't go in slot 2 - put it in slot 1." };
-  if (a.isSpecial && b.isSpecial) return { ...blank, error: "Two Special zombies can't be combined." };
+  // Any zombie fits slot 2, a Special included: slot 2 only donates its mutations and is
+  // used up (ZombiePot.start, selectCombineSpecies).
 
   // The ladder only ever asks about the Blue and Red graves (Silver is gated on level).
   const hasGrave = (color: "Blue" | "Red" | "Silver" | "Obsidian") => (color === "Blue" ? graves.blue : color === "Red" ? graves.red : false);

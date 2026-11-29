@@ -18,6 +18,10 @@ const ACQ_LABEL: Record<string, string> = {
   "market-brains": "Market (brains)",
   "market-gold": "Market (gold)",
   "pre-mutated": "Pre-mutated",
+  ticket: "Quest ticket",
+  pot: "Zombie Pot",
+  endless: "Endless",
+  unavailable: "Not obtainable yet",
 };
 
 function Cost({ z }: { z: Zombie }) {
@@ -164,6 +168,7 @@ export function ZombieDetail() {
               <div className="mt-2 text-right text-xs">
                 Drops from <RaidChip id={z.dropRaid.raidId} />
                 {z.dropRaid.elite && <span className="text-muted"> on an elite (Brain Ticket) fight only</span>}
+                {z.dropRaid.share < 1 && <span className="text-muted"> · {pct(z.dropRaid.share, 0)} of its rare-zombie drops</span>}
               </div>
             )}
             {epicBoss && (
@@ -271,7 +276,10 @@ export function ZombieDetail() {
                   <tbody>
                     {z.veterancy.map((v) => (
                       <tr key={v.rank}>
-                        <td>{v.name}</td>
+                        <td>
+                          {v.name}
+                          {v.endlessTier && <span className="ml-1 text-xs text-muted">Endless T{v.endlessTier}</span>}
+                        </td>
                         <td className="text-right tabular">{v.mult}</td>
                         <td className="text-right tabular">{num(v.dps)}</td>
                         <td className="text-right tabular">{num(v.hp)}</td>
